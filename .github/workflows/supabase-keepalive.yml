@@ -4,7 +4,7 @@ name: Supabase keep-alive (Meus Gastos)
 # (pausa após 7 dias sem uso) e o reativa automaticamente se estiver pausado.
 #
 # Secrets necessários (Settings > Secrets and variables > Actions):
-#   SUPABASE_ANON_KEY      -> chave "anon" do projeto (obrigatória para o ping)
+#   SUPABASE_ANON_KEY      -> chave publishable (sb_publishable_...) ou anon legada (obrigatória para o ping)
 #   SUPABASE_ACCESS_TOKEN  -> token pessoal do Supabase (opcional; permite reativar
 #                             o projeto automaticamente). Gere em
 #                             https://supabase.com/dashboard/account/tokens
@@ -66,7 +66,7 @@ jobs:
             path="rest/v1/"
           fi
           code=$(curl -sS -o /dev/null -w '%{http_code}' \
-            -H "apikey: $ANON_KEY" -H "Authorization: Bearer $ANON_KEY" \
+            -H "apikey: $ANON_KEY" \
             "$SUPABASE_URL/$path")
           echo "HTTP $code"
           [ "$code" -lt 500 ] || exit 1
