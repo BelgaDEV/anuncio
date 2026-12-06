@@ -20,8 +20,8 @@ permissions:
   contents: write
 
 env:
-  PROJECT_REF: hiefflqyowttbleoilzr
-  SUPABASE_URL: https://hiefflqyowttbleoilzr.supabase.co
+  PROJECT_REF: tgaqkiczhazoljztcefo
+  SUPABASE_URL: https://tgaqkiczhazoljztcefo.supabase.co
 
 jobs:
   keepalive:
