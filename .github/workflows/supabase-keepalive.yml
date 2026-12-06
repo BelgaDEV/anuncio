@@ -1,0 +1,90 @@
+name: Supabase keep-alive (Meus Gastos)
+
+# Evita que o projeto Supabase do plano gratuito seja pausado por inatividade
+# (pausa após 7 dias sem uso) e o reativa automaticamente se estiver pausado.
+#
+# Secrets necessários (Settings > Secrets and variables > Actions):
+#   SUPABASE_ANON_KEY      -> chave "anon" do projeto (obrigatória para o ping)
+#   SUPABASE_ACCESS_TOKEN  -> token pessoal do Supabase (opcional; permite reativar
+#                             o projeto automaticamente). Gere em
+#                             https://supabase.com/dashboard/account/tokens
+# Variável opcional (aba Variables):
+#   SUPABASE_TABLE         -> nome de uma tabela para consultar (ex.: gastos)
+
+on:
+  schedule:
+    - cron: "17 9 */3 * *" # a cada 3 dias
+  workflow_dispatch: # permite rodar manualmente pelo GitHub (inclusive no celular)
+
+permissions:
+  contents: write
+
+env:
+  PROJECT_REF: tgaqkiczhazoljztcefo
+  SUPABASE_URL: https://tgaqkiczhazoljztcefo.supabase.co
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reativar projeto se estiver pausado
+        env:
+          TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "SUPABASE_ACCESS_TOKEN não configurado; pulando reativação automática."
+            exit 0
+          fi
+          status=$(curl -fsS -H "Authorization: Bearer $TOKEN" \
+            "https://api.supabase.com/v1/projects/$PROJECT_REF" | jq -r .status)
+          echo "Status atual: $status"
+          if [ "$status" = "INACTIVE" ] || [ "$status" = "PAUSED" ]; then
+            echo "Projeto pausado. Solicitando restauração..."
+            curl -fsS -X POST -H "Authorization: Bearer $TOKEN" \
+              "https://api.supabase.com/v1/projects/$PROJECT_REF/restore"
+            for i in $(seq 1 30); do
+              sleep 20
+              status=$(curl -fsS -H "Authorization: Bearer $TOKEN" \
+                "https://api.supabase.com/v1/projects/$PROJECT_REF" | jq -r .status)
+              echo "Status: $status"
+              [ "$status" = "ACTIVE_HEALTHY" ] && break
+            done
+          fi
+
+      - name: Ping no banco (gera atividade)
+        env:
+          ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          TABLE: ${{ vars.SUPABASE_TABLE }}
+        run: |
+          if [ -z "$ANON_KEY" ]; then
+            echo "::error::Configure o secret SUPABASE_ANON_KEY."
+            exit 1
+          fi
+          if [ -n "$TABLE" ]; then
+            path="rest/v1/$TABLE?select=*&limit=1"
+          else
+            path="rest/v1/"
+          fi
+          code=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "apikey: $ANON_KEY" -H "Authorization: Bearer $ANON_KEY" \
+            "$SUPABASE_URL/$path")
+          echo "HTTP $code"
+          [ "$code" -lt 500 ] || exit 1
+
+      # O GitHub desativa workflows agendados após 60 dias sem commits no repositório.
+      # Este passo faz um commit pequeno quando o último tem mais de 45 dias.
+      - uses: actions/checkout@v4
+      - name: Manter o workflow ativo
+        run: |
+          last=$(git log -1 --format=%ct)
+          now=$(date +%s)
+          if [ $(( (now - last) / 86400 )) -ge 45 ]; then
+            date -u +%FT%TZ > .github/keepalive
+            git config user.name "github-actions[bot]"
+            git config user.email "41898733+github-actions[bot]@users.noreply.github.com"
+            git add .github/keepalive
+            git commit -m "chore: keepalive"
+            git push
+          else
+            echo "Repositório com atividade recente; nada a fazer."
+          fi
