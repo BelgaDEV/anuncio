@@ -1,19 +1,20 @@
 name: Supabase keep-alive (Meus Gastos)
 
-# Evita que o projeto Supabase do plano gratuito seja pausado por inatividade
-# (pausa após 7 dias sem uso) e o reativa automaticamente se estiver pausado.
+# Mantém o projeto Supabase (plano free) ativo: roda TODO DIA, reativa o projeto
+# se estiver pausado e executa uma consulta SQL real no banco.
 #
-# Secrets necessários (Settings > Secrets and variables > Actions):
-#   SUPABASE_ANON_KEY      -> chave publishable (sb_publishable_...) ou anon legada (obrigatória para o ping)
-#   SUPABASE_ACCESS_TOKEN  -> token pessoal do Supabase (opcional; permite reativar
-#                             o projeto automaticamente). Gere em
+# Secrets (Settings > Secrets and variables > Actions):
+#   SUPABASE_ACCESS_TOKEN  -> token pessoal do Supabase (RECOMENDADO). Gere em
 #                             https://supabase.com/dashboard/account/tokens
+#                             Permite reativar o projeto e rodar "select" no banco.
+#   SUPABASE_ANON_KEY      -> chave publishable (sb_publishable_...) ou anon legada
+#                             (opcional; ping extra pela API REST)
 # Variável opcional (aba Variables):
-#   SUPABASE_TABLE         -> nome de uma tabela para consultar (ex.: gastos)
+#   SUPABASE_TABLE         -> nome de uma tabela para o ping REST (ex.: gastos)
 
 on:
   schedule:
-    - cron: "17 9 */3 * *" # a cada 3 dias
+    - cron: "17 9 * * *" # todo dia (06:17 em Brasília)
   workflow_dispatch: # permite rodar manualmente pelo GitHub (inclusive no celular)
 
 permissions:
@@ -22,52 +23,70 @@ permissions:
 env:
   PROJECT_REF: tgaqkiczhazoljztcefo
   SUPABASE_URL: https://tgaqkiczhazoljztcefo.supabase.co
+  API: https://api.supabase.com/v1
 
 jobs:
   keepalive:
     runs-on: ubuntu-latest
     steps:
+      - name: Conferir secrets
+        env:
+          TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$TOKEN" ] && [ -z "$ANON_KEY" ]; then
+            echo "::error::Nenhum secret configurado. Crie SUPABASE_ACCESS_TOKEN (recomendado) ou SUPABASE_ANON_KEY."
+            exit 1
+          fi
+          [ -n "$TOKEN" ] || echo "::warning::Sem SUPABASE_ACCESS_TOKEN: o projeto não será reativado automaticamente se pausar."
+
       - name: Reativar projeto se estiver pausado
         env:
           TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
         run: |
-          if [ -z "$TOKEN" ]; then
-            echo "SUPABASE_ACCESS_TOKEN não configurado; pulando reativação automática."
-            exit 0
-          fi
-          status=$(curl -fsS -H "Authorization: Bearer $TOKEN" \
-            "https://api.supabase.com/v1/projects/$PROJECT_REF" | jq -r .status)
+          [ -n "$TOKEN" ] || exit 0
+          get_status() {
+            curl -fsS -H "Authorization: Bearer $TOKEN" "$API/projects/$PROJECT_REF" | jq -r .status
+          }
+          status=$(get_status)
           echo "Status atual: $status"
-          if [ "$status" = "INACTIVE" ] || [ "$status" = "PAUSED" ]; then
-            echo "Projeto pausado. Solicitando restauração..."
-            curl -fsS -X POST -H "Authorization: Bearer $TOKEN" \
-              "https://api.supabase.com/v1/projects/$PROJECT_REF/restore"
-            for i in $(seq 1 30); do
-              sleep 20
-              status=$(curl -fsS -H "Authorization: Bearer $TOKEN" \
-                "https://api.supabase.com/v1/projects/$PROJECT_REF" | jq -r .status)
-              echo "Status: $status"
-              [ "$status" = "ACTIVE_HEALTHY" ] && break
-            done
-          fi
+          case "$status" in
+            INACTIVE|PAUSED)
+              echo "Projeto pausado. Solicitando restauração..."
+              curl -fsS -X POST -H "Authorization: Bearer $TOKEN" "$API/projects/$PROJECT_REF/restore"
+              ;;
+          esac
+          for i in $(seq 1 45); do
+            [ "$status" = "ACTIVE_HEALTHY" ] && break
+            sleep 20
+            status=$(get_status)
+            echo "Status: $status"
+          done
+          [ "$status" = "ACTIVE_HEALTHY" ] || echo "::warning::Projeto ainda não está ACTIVE_HEALTHY (status: $status)."
 
-      - name: Ping no banco (gera atividade)
+      - name: Consulta SQL no banco (gera atividade real)
+        env:
+          TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          [ -n "$TOKEN" ] || exit 0
+          for i in 1 2 3 4 5; do
+            if curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+                 -d '{"query":"select now() as keepalive"}' \
+                 "$API/projects/$PROJECT_REF/database/query"; then
+              echo; echo "Consulta OK."; exit 0
+            fi
+            echo "Tentativa $i falhou; aguardando..."; sleep 30
+          done
+          echo "::error::Não foi possível consultar o banco."; exit 1
+
+      - name: Ping na API REST
         env:
           ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           TABLE: ${{ vars.SUPABASE_TABLE }}
         run: |
-          if [ -z "$ANON_KEY" ]; then
-            echo "::error::Configure o secret SUPABASE_ANON_KEY."
-            exit 1
-          fi
-          if [ -n "$TABLE" ]; then
-            path="rest/v1/$TABLE?select=*&limit=1"
-          else
-            path="rest/v1/"
-          fi
-          code=$(curl -sS -o /dev/null -w '%{http_code}' \
-            -H "apikey: $ANON_KEY" \
-            "$SUPABASE_URL/$path")
+          [ -n "$ANON_KEY" ] || exit 0
+          if [ -n "$TABLE" ]; then path="rest/v1/$TABLE?select=*&limit=1"; else path="rest/v1/"; fi
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $ANON_KEY" "$SUPABASE_URL/$path")
           echo "HTTP $code"
           [ "$code" -lt 500 ] || exit 1
 
@@ -77,8 +96,7 @@ jobs:
       - name: Manter o workflow ativo
         run: |
           last=$(git log -1 --format=%ct)
-          now=$(date +%s)
-          if [ $(( (now - last) / 86400 )) -ge 45 ]; then
+          if [ $(( ($(date +%s) - last) / 86400 )) -ge 45 ]; then
             date -u +%FT%TZ > .github/keepalive
             git config user.name "github-actions[bot]"
             git config user.email "41898733+github-actions[bot]@users.noreply.github.com"
